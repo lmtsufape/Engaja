@@ -1301,9 +1301,18 @@
         })();
     @endif
 
+    let redirecting = false;
+    let redirectFallbackTimer = null;
+
+    window.addEventListener('pagehide', () => {
+        clearTimeout(redirectFallbackTimer);
+    });
+
     // Envio assíncrono (funciona em iframe cross-origin sem dependência de cookie de sessão)
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
+        redirecting = false;
+        clearTimeout(redirectFallbackTimer);
 
         try {
             if (nomeInput.value.trim()) {
@@ -1367,59 +1376,104 @@
             const redirectNotice = document.getElementById('capfRedirectNotice');
             const continueLink = document.getElementById('capfContinueLink');
 
+            const isValidHttpUrl = (valor) => {
+                if (!valor || typeof valor !== 'string') return false;
+                try {
+                    const parsed = new URL(valor);
+                    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+                } catch {
+                    return false;
+                }
+            };
+
+            const showSuccessFallback = (hasValidUrl, url) => {
+                if (hasValidUrl) {
+                    if (redirectNotice) {
+                        redirectNotice.textContent = 'Não foi possível redirecionar automaticamente. Use o botão abaixo para abrir a página de confirmação.';
+                        redirectNotice.classList.add('is-visible');
+                    }
+                    if (continueLink) {
+                        continueLink.href = url;
+                        continueLink.classList.add('is-visible');
+                    }
+                } else {
+                    redirectNotice?.classList.remove('is-visible');
+                    continueLink?.classList.remove('is-visible');
+                }
+
+                form.style.display = 'none';
+                successBox.classList.add('is-visible');
+                successBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({ type: 'capf-iframe-scroll-top' }, '*');
+                }
+                notifyHeight();
+            };
+
             document.getElementById('capfSuccessTitle').textContent = conf.titulo || @json($mensagemConfirmacao['titulo']);
             document.getElementById('capfSuccessDesc').textContent = conf.descricao || @json($mensagemConfirmacao['descricao']);
             document.getElementById('capfSummaryNome').textContent = conf.nome_completo || nomeInput.value;
             document.getElementById('capfSummaryEmail').textContent = conf.email || emailInput.value;
             document.getElementById('capfSummaryModalidade').textContent = conf.modalidade_label || '';
 
-            if (redirectUrl && /^https?:\/\//i.test(redirectUrl)) {
-                redirectNotice?.classList.add('is-visible');
-                if (continueLink) {
-                    continueLink.href = redirectUrl;
-                    continueLink.classList.add('is-visible');
-                }
-            } else {
-                redirectNotice?.classList.remove('is-visible');
-                continueLink?.classList.remove('is-visible');
+            if (!isValidHttpUrl(redirectUrl)) {
+                showSuccessFallback(false, '');
+                return;
             }
 
-            form.style.display = 'none';
-            successBox.classList.add('is-visible');
-            successBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            notifyHeight();
+            redirecting = true;
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Redirecionando...';
 
-            if (redirectUrl && /^https?:\/\//i.test(redirectUrl)) {
-                if (window.parent && window.parent !== window) {
-                    window.parent.postMessage({
-                        type: 'capf-inscricao-sucesso',
-                        modalidade: conf.modalidade || '',
-                        redirectUrl,
-                    }, '*');
+            clearTimeout(redirectFallbackTimer);
+            redirectFallbackTimer = setTimeout(() => {
+                redirecting = false;
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Quero me inscrever';
+                showSuccessFallback(true, redirectUrl);
+            }, 10000);
 
-                    setTimeout(() => {
-                        try {
-                            window.top.location.href = redirectUrl;
-                        } catch {
-                            // Bloqueado pelo navegador em cross-origin sem listener no parent:
-                            // mantém a tela de confirmação com o botão target="_top".
-                        }
-                    }, 250);
-                } else {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({
+                    type: 'capf-inscricao-sucesso',
+                    modalidade: conf.modalidade || '',
+                    redirectUrl,
+                }, '*');
+
+                setTimeout(() => {
+                    try {
+                        window.top.location.href = redirectUrl;
+                    } catch {
+                        // Se o navegador bloquear top navigation e o parent não escutar postMessage,
+                        // o fallback de 10 segundos exibirá a tela de confirmação com botão target="_top".
+                    }
+                }, 250);
+            } else {
+                try {
                     window.location.assign(redirectUrl);
+                } catch {
+                    clearTimeout(redirectFallbackTimer);
+                    redirecting = false;
+                    showSuccessFallback(true, redirectUrl);
                 }
             }
         } catch {
+            clearTimeout(redirectFallbackTimer);
+            redirecting = false;
             applyErrors({
                 _capf_token: ['Erro de conexão ao enviar o formulário. Verifique sua internet e tente novamente.'],
             });
         } finally {
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Quero me inscrever';
+            if (!redirecting) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Quero me inscrever';
+            }
         }
     });
 
     newRegBtn?.addEventListener('click', () => {
+        clearTimeout(redirectFallbackTimer);
+        redirecting = false;
         form.reset();
         const interativa = form.querySelector('input[name="modalidade"][value="interativa"]');
         if (interativa) interativa.checked = true;

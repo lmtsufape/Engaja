@@ -29,6 +29,11 @@ class CapfParticipante extends Model
         'modalidade',
         'aceite_termos',
         'aceite_termos_em',
+        'importado',
+        'importado_em',
+        'importado_por_user_id',
+        'importado_evento_id',
+        'participante_id',
         'ip_address',
         'user_agent',
     ];
@@ -42,6 +47,8 @@ class CapfParticipante extends Model
             'data_nascimento' => 'date',
             'aceite_termos' => 'boolean',
             'aceite_termos_em' => 'datetime',
+            'importado' => 'boolean',
+            'importado_em' => 'datetime',
         ];
     }
 
@@ -53,6 +60,21 @@ class CapfParticipante extends Model
     public function municipio(): BelongsTo
     {
         return $this->belongsTo(Municipio::class, 'municipio_id');
+    }
+
+    public function participante(): BelongsTo
+    {
+        return $this->belongsTo(Participante::class, 'participante_id');
+    }
+
+    public function importadoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'importado_por_user_id');
+    }
+
+    public function importadoEvento(): BelongsTo
+    {
+        return $this->belongsTo(Evento::class, 'importado_evento_id');
     }
 
     public function getCpfFormatadoAttribute(): string

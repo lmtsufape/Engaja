@@ -2,12 +2,17 @@
 
 namespace Tests\Feature;
 
+use App\Models\Atividade;
 use App\Models\CapfParticipante;
 use App\Models\Estado;
+use App\Models\Evento;
+use App\Models\Inscricao;
 use App\Models\Municipio;
+use App\Models\Participante;
 use App\Models\User;
 use App\Services\CapfInscricaoService;
 use Database\Factories\CapfParticipanteFactory;
+use Database\Seeders\CapfParticipanteSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Spatie\Permission\Models\Role;
@@ -324,5 +329,263 @@ class CapfInscricaoTest extends TestCase
             ->get(route('capf.inscritos.export', ['formato' => 'csv']))
             ->assertOk()
             ->assertHeader('content-disposition');
+    }
+
+    public function test_importacao_selecionados_cria_usuarios_com_tag_capf_e_inscreve_em_todos_os_momentos(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'participante', 'guard_name' => 'web']);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $evento = Evento::factory()->create(['nome' => 'CAPF 2027 - Turma A']);
+        $momento1 = Atividade::factory()->create(['evento_id' => $evento->id, 'descricao' => 'Momento 1']);
+        $momento2 = Atividade::factory()->create(['evento_id' => $evento->id, 'descricao' => 'Momento 2']);
+
+        $selecionado = CapfParticipante::factory()->create([
+            'nome_completo' => 'Joana Darc Pereira',
+            'email' => 'joana.capf@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'tipo_organizacao' => 'Escola da Rede Municipal',
+            'organizacao' => 'EMEF Esperança',
+            'importado' => false,
+        ]);
+
+        $naoSelecionado = CapfParticipante::factory()->create([
+            'nome_completo' => 'Pedro Henrique Souza',
+            'email' => 'pedro.capf@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+        ]);
+
+        $response = $this->actingAs($admin)->post(route('capf.inscritos.importar'), [
+            'evento_id' => $evento->id,
+            'escopo' => 'selecionados',
+            'ids' => [$selecionado->id],
+        ]);
+
+        $response->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHas('success');
+
+        $selecionado->refresh();
+        $naoSelecionado->refresh();
+
+        $this->assertTrue($selecionado->importado);
+        $this->assertNotNull($selecionado->importado_em);
+        $this->assertSame($admin->id, $selecionado->importado_por_user_id);
+        $this->assertSame($evento->id, $selecionado->importado_evento_id);
+        $this->assertNotNull($selecionado->participante_id);
+
+        $this->assertFalse($naoSelecionado->importado);
+        $this->assertNull($naoSelecionado->participante_id);
+
+        $userCriado = User::query()
+            ->where('email', 'joana.capf@exemplo.org')
+            ->where('sistema_origem', User::SISTEMA_ENGAJA)
+            ->first();
+
+        $this->assertNotNull($userCriado);
+        $this->assertTrue($userCriado->hasRole('participante'));
+
+        $participante = Participante::query()->find($selecionado->participante_id);
+        $this->assertNotNull($participante);
+        $this->assertSame($userCriado->id, $participante->user_id);
+        $this->assertSame('Como Alfabetizar com Paulo Freire', $participante->tag);
+        $this->assertSame($selecionado->cpf, $participante->cpf);
+        $this->assertSame($selecionado->whatsapp, $participante->telefone);
+        $this->assertSame($selecionado->municipio_id, $participante->municipio_id);
+        $this->assertSame('Escola da Rede Municipal', $participante->tipo_organizacao);
+        $this->assertSame('EMEF Esperança', $participante->escola_unidade);
+
+        $this->assertDatabaseHas('inscricaos', [
+            'evento_id' => $evento->id,
+            'atividade_id' => $momento1->id,
+            'participante_id' => $participante->id,
+        ]);
+        $this->assertDatabaseHas('inscricaos', [
+            'evento_id' => $evento->id,
+            'atividade_id' => $momento2->id,
+            'participante_id' => $participante->id,
+        ]);
+
+        $this->assertDatabaseMissing('users', ['email' => 'pedro.capf@exemplo.org']);
+    }
+
+    public function test_importacao_todos_respeita_filtros_reaproveita_usuario_existente_e_bloqueia_reimportacao(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'participante', 'guard_name' => 'web']);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $evento = Evento::factory()->create(['nome' => 'CAPF Interativa']);
+        $momento1 = Atividade::factory()->create(['evento_id' => $evento->id]);
+        $momento2 = Atividade::factory()->create(['evento_id' => $evento->id]);
+
+        $userExistente = User::factory()->create([
+            'name' => 'Carla Mendes',
+            'email' => 'carla@exemplo.org',
+            'sistema_origem' => User::SISTEMA_ENGAJA,
+        ]);
+        $participanteExistente = $userExistente->participante;
+        $participanteExistente->update(['tag' => 'Rede de Ensino']);
+
+        // Já inscrita no momento 1 para validar que não duplica inscrição
+        Inscricao::create([
+            'evento_id' => $evento->id,
+            'atividade_id' => $momento1->id,
+            'participante_id' => $participanteExistente->id,
+            'ouvinte' => false,
+        ]);
+
+        $capfInterativa = CapfParticipante::factory()->create([
+            'nome_completo' => 'Carla Mendes',
+            'email' => 'carla@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+        ]);
+
+        $capfAutoformacao = CapfParticipante::factory()->create([
+            'nome_completo' => 'Bruno Costa',
+            'email' => 'bruno@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_AUTOFORMACAO,
+            'importado' => false,
+        ]);
+
+        $capfJaImportado = CapfParticipante::factory()->create([
+            'nome_completo' => 'Lucia Ferreira',
+            'email' => 'lucia@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => true,
+            'importado_em' => now()->subDay(),
+        ]);
+
+        // Importa todos respeitando filtro modalidade=interativa
+        $this->actingAs($admin)->post(route('capf.inscritos.importar'), [
+            'evento_id' => $evento->id,
+            'escopo' => 'todos',
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+        ])->assertRedirect(route('capf.inscritos.index', [
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+        ]))->assertSessionHas('success');
+
+        $capfInterativa->refresh();
+        $capfAutoformacao->refresh();
+        $participanteExistente->refresh();
+
+        $this->assertTrue($capfInterativa->importado);
+        $this->assertSame($participanteExistente->id, $capfInterativa->participante_id);
+        $this->assertSame('Como Alfabetizar com Paulo Freire', $participanteExistente->tag);
+        $this->assertFalse($capfAutoformacao->importado);
+
+        $this->assertSame(
+            2,
+            Inscricao::query()
+                ->where('evento_id', $evento->id)
+                ->where('participante_id', $participanteExistente->id)
+                ->count()
+        );
+        $this->assertDatabaseHas('inscricaos', [
+            'evento_id' => $evento->id,
+            'atividade_id' => $momento2->id,
+            'participante_id' => $participanteExistente->id,
+        ]);
+
+        // Bloqueia nova importação de registro já marcado como importado
+        $this->actingAs($admin)->post(route('capf.inscritos.importar'), [
+            'evento_id' => $evento->id,
+            'escopo' => 'selecionados',
+            'ids' => [$capfJaImportado->id],
+        ])->assertSessionHasErrors(['ids']);
+
+        // Bloqueia importação em ação pedagógica sem momentos
+        $eventoSemMomentos = Evento::factory()->create(['nome' => 'Ação Sem Momentos']);
+        $this->actingAs($admin)->post(route('capf.inscritos.importar'), [
+            'evento_id' => $eventoSemMomentos->id,
+            'escopo' => 'selecionados',
+            'ids' => [$capfAutoformacao->id],
+        ])->assertSessionHasErrors(['evento_id']);
+    }
+
+    public function test_filtro_de_importacao_exibe_todos_apenas_importados_ou_nao_importados(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Inscrito Pendente Teste',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+        ]);
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Inscrito Ja Importado Teste',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => true,
+            'importado_em' => now(),
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index'))
+            ->assertOk()
+            ->assertSee('Inscrito Pendente Teste')
+            ->assertSee('Inscrito Ja Importado Teste');
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index', ['importado' => '0']))
+            ->assertOk()
+            ->assertSee('Inscrito Pendente Teste')
+            ->assertDontSee('Inscrito Ja Importado Teste');
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index', ['importado' => '1']))
+            ->assertOk()
+            ->assertSee('Inscrito Ja Importado Teste')
+            ->assertDontSee('Inscrito Pendente Teste');
+    }
+
+    public function test_seeder_popula_inscritos_de_teste_de_forma_idempotente(): void
+    {
+        $this->seed(CapfParticipanteSeeder::class);
+        $this->assertDatabaseCount('capf_participantes', 15);
+        $this->assertSame(12, CapfParticipante::query()->where('importado', false)->count());
+        $this->assertSame(3, CapfParticipante::query()->where('importado', true)->count());
+
+        $this->seed(CapfParticipanteSeeder::class);
+        $this->assertDatabaseCount('capf_participantes', 15);
+    }
+
+    public function test_listagem_suporta_paginacao_configuravel_e_exibe_botao_selecionar_todas_as_paginas(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $this->seed(CapfParticipanteSeeder::class);
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index', ['per_page' => 10]))
+            ->assertOk()
+            ->assertSee('página 1 de 2')
+            ->assertSee('btnSelectAllGlobalCapf', false)
+            ->assertSee('Selecionar todos (todas as páginas — 12)');
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index', ['per_page' => 10, 'page' => 2]))
+            ->assertOk()
+            ->assertSee('página 2 de 2');
     }
 }

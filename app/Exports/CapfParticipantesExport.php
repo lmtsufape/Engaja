@@ -24,7 +24,7 @@ class CapfParticipantesExport implements FromQuery, ShouldAutoSize, WithHeadings
     public function query(): Builder
     {
         return (clone $this->query)
-            ->with(['estado:id,nome,sigla', 'municipio:id,nome'])
+            ->with(['estado:id,nome,sigla', 'municipio:id,nome', 'importadoEvento:id,nome'])
             ->orderByDesc('created_at');
     }
 
@@ -46,6 +46,9 @@ class CapfParticipantesExport implements FromQuery, ShouldAutoSize, WithHeadings
             'Organização',
             'Modalidade',
             'Aceite dos termos',
+            'Importado',
+            'Importado em',
+            'Ação pedagógica',
             'Data da inscrição',
         ];
     }
@@ -69,6 +72,9 @@ class CapfParticipantesExport implements FromQuery, ShouldAutoSize, WithHeadings
             $participante->organizacao,
             $participante->modalidade_label,
             $participante->aceite_termos ? 'Sim' : 'Não',
+            $participante->importado ? 'Sim' : 'Não',
+            $participante->importado_em?->format('d/m/Y H:i') ?? '',
+            $participante->importadoEvento?->nome ?? '',
             $participante->created_at?->format('d/m/Y H:i') ?? '',
         ];
     }

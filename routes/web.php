@@ -74,6 +74,7 @@ Route::prefix('capf')
             ->group(function () {
                 Route::get('/', [CapfInscritoAdminController::class, 'index'])->name('index');
                 Route::get('/exportar', [CapfInscritoAdminController::class, 'export'])->name('export');
+                Route::post('/importar', [CapfInscritoAdminController::class, 'importar'])->name('importar');
             });
     });
 

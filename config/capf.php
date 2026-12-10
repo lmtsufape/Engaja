@@ -3,6 +3,8 @@
 return [
     'default_origin' => 'https://www.alfaejabrasil.org.br',
 
+    'participante_tag' => 'Como Alfabetizar com Paulo Freire',
+
     'modalidades' => [
         'interativa' => [
             'label' => 'Modalidade Interativa',
