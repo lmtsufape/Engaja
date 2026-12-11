@@ -588,4 +588,153 @@ class CapfInscricaoTest extends TestCase
             ->assertOk()
             ->assertSee('página 2 de 2');
     }
+
+    public function test_busca_e_insensivel_a_maiusculas_acentos_e_aceita_correspondencia_parcial_em_requisicoes_assincronas(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $patricia = CapfParticipante::factory()->create([
+            'nome_completo' => 'Patrícia Alves Nogueira',
+            'email' => 'capf.teste15@exemplo.org',
+            'cpf' => '11122233344',
+            'whatsapp' => '11988887777',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'organizacao' => 'Escola Estadual Cecília Meireles',
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => true,
+            'importado_em' => now(),
+        ]);
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'João Pedro Carvalho',
+            'email' => 'joao.pedro@exemplo.org',
+            'cpf' => '55566615789',
+            'whatsapp' => '11915151515',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'organizacao' => 'Secretaria Municipal de Educação',
+            'modalidade' => CapfParticipante::MODALIDADE_AUTOFORMACAO,
+            'importado' => false,
+        ]);
+
+        foreach (['Patricia', 'patricia', 'Patrícia', 'PATRÍCIA', 'patr', 'patricia nogueira', 'cecilia'] as $termo) {
+            $response = $this->actingAs($admin)
+                ->getJson(route('capf.inscritos.index', ['search' => $termo]));
+
+            $response->assertOk()
+                ->assertJsonCount(1, 'rows')
+                ->assertJsonPath('rows.0.id', $patricia->id)
+                ->assertJsonPath('rows.0.nome_completo', 'Patrícia Alves Nogueira')
+                ->assertJsonPath('totais.filtrado', 1)
+                ->assertJsonPath('totais.importados', 1)
+                ->assertJsonPath('totais.nao_importados', 0);
+
+            $exportXlsx = (string) $response->json('export_urls.xlsx');
+            $exportCsv = (string) $response->json('export_urls.csv');
+
+            parse_str((string) parse_url($exportXlsx, PHP_URL_QUERY), $xlsxQuery);
+            parse_str((string) parse_url($exportCsv, PHP_URL_QUERY), $csvQuery);
+
+            $this->assertSame($termo, $xlsxQuery['search'] ?? null);
+            $this->assertSame('xlsx', $xlsxQuery['formato'] ?? null);
+            $this->assertSame($termo, $csvQuery['search'] ?? null);
+            $this->assertSame('csv', $csvQuery['formato'] ?? null);
+        }
+
+        // Busca por e-mail contendo dígitos ("15") não deve retornar outro inscrito só porque CPF/WhatsApp tem "15"
+        $this->actingAs($admin)
+            ->getJson(route('capf.inscritos.index', ['search' => 'capf.teste15@exemplo.org']))
+            ->assertOk()
+            ->assertJsonCount(1, 'rows')
+            ->assertJsonPath('rows.0.id', $patricia->id);
+
+        // Busca por CPF formatado funciona normalmente
+        $this->actingAs($admin)
+            ->getJson(route('capf.inscritos.index', ['search' => '111.222.333-44']))
+            ->assertOk()
+            ->assertJsonCount(1, 'rows')
+            ->assertJsonPath('rows.0.id', $patricia->id);
+
+        // Busca com acento ausente na organização ("educacao") encontra "Educação"
+        $this->actingAs($admin)
+            ->getJson(route('capf.inscritos.index', ['search' => 'educacao']))
+            ->assertOk()
+            ->assertJsonCount(1, 'rows')
+            ->assertJsonPath('rows.0.nome_completo', 'João Pedro Carvalho');
+
+        // Datas malformadas não quebram a consulta
+        $this->actingAs($admin)
+            ->getJson(route('capf.inscritos.index', ['de' => 'data-invalida', 'ate' => '2026-99-99', 'estado_id' => 'abc']))
+            ->assertOk()
+            ->assertJsonCount(2, 'rows');
+    }
+
+    public function test_exportacao_segue_exatamente_os_mesmos_filtros_da_listagem(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $outroEstado = Estado::factory()->create(['nome' => 'Bahia', 'sigla' => 'BA']);
+        $outroMunicipio = Municipio::factory()->create(['estado_id' => $outroEstado->id, 'nome' => 'Salvador']);
+
+        $dataAlvo = now()->subDays(2);
+        $dataAntiga = now()->subDays(20);
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Patrícia Alves Nogueira',
+            'email' => 'patricia.alvo@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'tipo_organizacao' => 'Escola da Rede Municipal',
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'created_at' => $dataAlvo,
+            'updated_at' => $dataAlvo,
+        ]);
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Patrícia Fora Do Filtro',
+            'email' => 'patricia.fora@exemplo.org',
+            'estado_id' => $outroEstado->id,
+            'municipio_id' => $outroMunicipio->id,
+            'tipo_organizacao' => 'Outros',
+            'modalidade' => CapfParticipante::MODALIDADE_AUTOFORMACAO,
+            'importado' => true,
+            'importado_em' => $dataAntiga,
+            'created_at' => $dataAntiga,
+            'updated_at' => $dataAntiga,
+        ]);
+
+        $filtros = [
+            'search' => 'patricia',
+            'importado' => '0',
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'estado_id' => (string) $this->estado->id,
+            'tipo_organizacao' => 'Escola da Rede Municipal',
+            'de' => $dataAlvo->copy()->subDay()->format('Y-m-d'),
+            'ate' => $dataAlvo->copy()->addDay()->format('Y-m-d'),
+        ];
+
+        $this->actingAs($admin)
+            ->getJson(route('capf.inscritos.index', $filtros))
+            ->assertOk()
+            ->assertJsonCount(1, 'rows')
+            ->assertJsonPath('rows.0.nome_completo', 'Patrícia Alves Nogueira');
+
+        $csvResponse = $this->actingAs($admin)
+            ->get(route('capf.inscritos.export', array_merge($filtros, ['formato' => 'csv'])));
+
+        $csvResponse->assertOk();
+        $csvContent = file_get_contents($csvResponse->getFile()->getPathname());
+
+        $this->assertIsString($csvContent);
+        $this->assertStringContainsString('Patrícia Alves Nogueira', $csvContent);
+        $this->assertStringContainsString('patricia.alvo@exemplo.org', $csvContent);
+        $this->assertStringNotContainsString('Patrícia Fora Do Filtro', $csvContent);
+        $this->assertStringNotContainsString('patricia.fora@exemplo.org', $csvContent);
+    }
 }
