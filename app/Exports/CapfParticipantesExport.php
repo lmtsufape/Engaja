@@ -25,7 +25,8 @@ class CapfParticipantesExport implements FromQuery, ShouldAutoSize, WithHeadings
     {
         return (clone $this->query)
             ->with(['estado:id,nome,sigla', 'municipio:id,nome', 'importadoEvento:id,nome'])
-            ->orderByDesc('created_at');
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
     }
 
     /**
